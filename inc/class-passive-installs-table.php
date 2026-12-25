@@ -18,7 +18,7 @@ class Passive_Installs_Table {
 	 * @var string
 	 */
 	const TABLE_NAME = 'wu_passive_installs';
-	const SCHEMA_VERSION = '1.0.0';
+	const SCHEMA_VERSION = '1.1.0';
 	const SCHEMA_VERSION_OPTION = 'wu_passive_installs_schema_version';
 
 	/**
@@ -71,7 +71,9 @@ class Passive_Installs_Table {
 		);
 
 		if ($table_exists === $table_name && '' === (string) $wpdb->last_error) {
-			update_option(self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, false);
+			if ($this->add_access_columns($table_name)) {
+				update_option(self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, false);
+			}
 			return;
 		}
 
@@ -83,6 +85,10 @@ class Passive_Installs_Table {
 			wp_version VARCHAR(20) DEFAULT NULL,
 			slug_requested VARCHAR(100) NOT NULL,
 			is_authenticated TINYINT(1) NOT NULL DEFAULT 0,
+			user_id BIGINT UNSIGNED DEFAULT NULL,
+			has_access TINYINT(1) DEFAULT NULL,
+			installed_version VARCHAR(30) DEFAULT NULL,
+			core_version VARCHAR(30) DEFAULT NULL,
 			user_agent TEXT DEFAULT NULL,
 			first_seen DATETIME NOT NULL,
 			last_seen DATETIME NOT NULL,
@@ -109,6 +115,41 @@ class Passive_Installs_Table {
 	}
 
 	/**
+	 * Add the account and version columns introduced in schema 1.1.0.
+	 *
+	 * @param string $table_name The full table name.
+	 * @return bool Whether all the columns exist afterwards.
+	 */
+	private function add_access_columns(string $table_name): bool {
+
+		global $wpdb;
+
+		$columns = [
+			'user_id'           => 'BIGINT UNSIGNED DEFAULT NULL',
+			'has_access'        => 'TINYINT(1) DEFAULT NULL',
+			'installed_version' => 'VARCHAR(30) DEFAULT NULL',
+			'core_version'      => 'VARCHAR(30) DEFAULT NULL',
+		];
+
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$existing = wp_list_pluck((array) $wpdb->get_results("SHOW COLUMNS FROM {$table_name}"), 'Field');
+		$missing  = array_diff_key($columns, array_flip($existing));
+
+		if (empty($missing)) {
+			return true;
+		}
+
+		$clauses = [];
+
+		foreach ($missing as $column => $definition) {
+			$clauses[] = "ADD COLUMN {$column} {$definition}";
+		}
+
+		return false !== $wpdb->query("ALTER TABLE {$table_name} " . implode(', ', $clauses));
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	}
+
+	/**
 	 * Upsert a passive install record.
 	 *
 	 * On first encounter, inserts a new row. On subsequent checks from the same
@@ -120,6 +161,8 @@ class Passive_Installs_Table {
 	 * @param bool   $is_authenticated Whether the request carried a valid OAuth token.
 	 * @param string $wp_version     WordPress version parsed from User-Agent.
 	 * @param string $user_agent     Raw User-Agent header value.
+	 * @param array  $access         Optional account details: user_id (int), has_access (bool|null),
+	 *                               installed_version (string) and core_version (string).
 	 * @return int|false Inserted/updated row ID, or false on failure.
 	 */
 	public static function upsert(
@@ -128,24 +171,32 @@ class Passive_Installs_Table {
 		string $slug_requested,
 		bool $is_authenticated,
 		string $wp_version = '',
-		string $user_agent = ''
+		string $user_agent = '',
+		array $access = []
 	) {
 		global $wpdb;
 
 		$table_name = self::get_table_name();
 		$now        = current_time('mysql');
+		$has_access = $access['has_access'] ?? null;
 
 		// Attempt INSERT first; on duplicate key update counters.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$result = $wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO {$table_name}
-					(site_url, ip_address, domain, wp_version, slug_requested, is_authenticated, user_agent, first_seen, last_seen, check_count)
+					(site_url, ip_address, domain, wp_version, slug_requested, is_authenticated, user_id, has_access, installed_version, core_version, user_agent, first_seen, last_seen, check_count)
 				VALUES
-					(%s, %s, NULL, %s, %s, %d, %s, %s, %s, 1)
+					(%s, %s, NULL, %s, %s, %d, NULLIF(%d, 0), NULLIF(%d, -1), NULLIF(%s, ''), NULLIF(%s, ''), %s, %s, %s, 1)
 				ON DUPLICATE KEY UPDATE
 					last_seen = VALUES(last_seen),
 					check_count = check_count + 1,
+					domain = IF(ip_address = VALUES(ip_address), domain, NULL),
+					ip_address = VALUES(ip_address),
+					has_access = IF(VALUES(user_id) IS NULL, has_access, VALUES(has_access)),
+					user_id = COALESCE(VALUES(user_id), user_id),
+					installed_version = COALESCE(VALUES(installed_version), installed_version),
+					core_version = COALESCE(VALUES(core_version), core_version),
 					is_authenticated = GREATEST(is_authenticated, VALUES(is_authenticated)),
 					user_agent = COALESCE(VALUES(user_agent), user_agent),
 					wp_version = COALESCE(NULLIF(VALUES(wp_version), ''), wp_version)",
@@ -154,6 +205,10 @@ class Passive_Installs_Table {
 				$wp_version ?: null,
 				$slug_requested,
 				$is_authenticated ? 1 : 0,
+				(int) ($access['user_id'] ?? 0),
+				null === $has_access ? -1 : (int) $has_access,
+				(string) ($access['installed_version'] ?? ''),
+				(string) ($access['core_version'] ?? ''),
 				$user_agent ?: null,
 				$now,
 				$now
@@ -272,6 +327,66 @@ class Passive_Installs_Table {
 	}
 
 	/**
+	 * Get networks running add-ons that no connected account has access to.
+	 *
+	 * Only sites whose core plugin reports its version are included. Older
+	 * versions never send a login with update checks, so for those "not
+	 * connected" says nothing. Subsites are grouped by server IP address.
+	 *
+	 * This is a list to review, not proof: customers can install a zip
+	 * without connecting, and several networks can share a server.
+	 *
+	 * @param string[] $paid_slugs Slugs of add-ons that cost money.
+	 * @param int      $days       Number of days to look back.
+	 * @param int      $limit      Maximum networks to return.
+	 * @return array[] Rows with ip_address, sites, site_url, slugs, user_id and last_seen.
+	 */
+	public static function get_networks_without_access(array $paid_slugs, int $days = 30, int $limit = 50): array {
+
+		global $wpdb;
+
+		if (empty($paid_slugs)) {
+			return [];
+		}
+
+		$table_name   = self::get_table_name();
+		$placeholders = implode(',', array_fill(0, count($paid_slugs), '%s'));
+
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders
+		$results = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT
+					i.ip_address,
+					COUNT(DISTINCT i.site_url) AS sites,
+					MIN(i.site_url) AS site_url,
+					GROUP_CONCAT(DISTINCT CONCAT(i.slug_requested, ' ', COALESCE(i.installed_version, '')) ORDER BY i.slug_requested SEPARATOR ', ') AS slugs,
+					MAX(i.user_id) AS user_id,
+					MAX(i.last_seen) AS last_seen
+				FROM {$table_name} i
+				WHERE i.site_url <> ''
+				AND i.core_version IS NOT NULL
+				AND (i.user_id IS NULL OR i.has_access = 0)
+				AND i.slug_requested IN ({$placeholders})
+				AND i.last_seen >= DATE_SUB(NOW(), INTERVAL %d DAY)
+				AND NOT EXISTS (
+					SELECT 1 FROM {$table_name} a
+					WHERE a.ip_address = i.ip_address
+					AND a.slug_requested = i.slug_requested
+					AND a.has_access = 1
+				)
+				GROUP BY i.ip_address
+				ORDER BY sites DESC, last_seen DESC
+				LIMIT %d",
+				array_merge(array_values($paid_slugs), [$days, $limit])
+			),
+			ARRAY_A
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders
+
+		return $results ?: [];
+	}
+
+	/**
 	 * Get slug popularity (how many unique sites checked for each slug).
 	 *
 	 * @param int $days  Number of days to look back.
@@ -360,6 +475,9 @@ class Passive_Installs_Table {
 					wp_version,
 					slug_requested,
 					is_authenticated,
+					user_id,
+					has_access,
+					installed_version,
 					first_seen,
 					last_seen,
 					check_count

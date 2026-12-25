@@ -153,6 +153,7 @@ class Telemetry_Admin {
 		$passive_slugs         = Passive_Installs_Table::get_slug_distribution($days, 20);
 		$passive_wp_versions   = Passive_Installs_Table::get_wp_version_distribution($days);
 		$passive_recent        = Passive_Installs_Table::get_recent_installs(20);
+		$passive_no_access     = Passive_Installs_Table::get_networks_without_access($this->get_paid_slugs(), $days);
 
 		// ── Stripe Connect analytics ──────────────────────────────────────────
 		$stripe_totals     = Stripe_Analytics_Table::get_platform_totals($days, 'usd');
@@ -239,7 +240,8 @@ class Telemetry_Admin {
 			),
 			'passive'          => compact(
 				'passive_total', 'passive_period', 'passive_authenticated',
-				'passive_slugs', 'passive_wp_versions', 'passive_recent'
+				'passive_slugs', 'passive_wp_versions', 'passive_recent',
+				'passive_no_access'
 			),
 			'stripe'           => compact(
 				'stripe_totals', 'stripe_accounts', 'stripe_top',
@@ -255,6 +257,28 @@ class Telemetry_Admin {
 		];
 
 		return $this->dashboard_data;
+	}
+
+	/**
+	 * Get the slugs of add-ons that cost money.
+	 *
+	 * @return string[]
+	 */
+	protected function get_paid_slugs(): array {
+
+		if ( ! function_exists('wc_get_products')) {
+			return [];
+		}
+
+		$slugs = [];
+
+		foreach (wc_get_products(['limit' => -1, 'status' => ['publish', 'private'], 'downloadable' => true]) as $product) {
+			if ('' !== $product->get_sku() && (float) $product->get_price() > 0) {
+				$slugs[] = $product->get_sku();
+			}
+		}
+
+		return $slugs;
 	}
 
 	/**
@@ -297,6 +321,7 @@ class Telemetry_Admin {
 		$passive_slugs         = $d['passive']['passive_slugs'];
 		$passive_wp_versions   = $d['passive']['passive_wp_versions'];
 		$passive_recent        = $d['passive']['passive_recent'];
+		$passive_no_access     = $d['passive']['passive_no_access'];
 
 		// Unpack Stripe.
 		$stripe_totals     = $d['stripe']['stripe_totals'];
@@ -396,7 +421,7 @@ class Telemetry_Admin {
 						<?php
 						printf(
 							/* translators: %d is the number of days */
-							esc_html__('with valid token in last %d days', 'wp-update-server-plugin'),
+							esc_html__('connected sites seen in last %d days', 'wp-update-server-plugin'),
 							esc_html($days)
 						);
 						?>
@@ -1157,6 +1182,46 @@ class Telemetry_Admin {
 
 			</div><!-- .wu-section-grid (passive) -->
 
+			<!-- Add-ons without access -->
+			<div class="wu-section" style="margin-bottom: 24px;">
+				<h2><?php esc_html_e('Paid Add-ons Without Access', 'wp-update-server-plugin'); ?></h2>
+				<p><?php esc_html_e('Networks to review, grouped by server IP. Not proof of unpaid use: customers can install a zip without connecting. Only sites on a core version that reports its connection are listed.', 'wp-update-server-plugin'); ?></p>
+				<?php if ( ! empty($passive_no_access)) : ?>
+					<table class="wp-list-table widefat fixed striped">
+						<thead>
+							<tr>
+								<th><?php esc_html_e('Example Site', 'wp-update-server-plugin'); ?></th>
+								<th><?php esc_html_e('IP', 'wp-update-server-plugin'); ?></th>
+								<th style="width: 8%;"><?php esc_html_e('Sites', 'wp-update-server-plugin'); ?></th>
+								<th style="width: 35%;"><?php esc_html_e('Add-ons', 'wp-update-server-plugin'); ?></th>
+								<th><?php esc_html_e('Account', 'wp-update-server-plugin'); ?></th>
+								<th><?php esc_html_e('Last Seen', 'wp-update-server-plugin'); ?></th>
+							</tr>
+						</thead>
+						<tbody>
+							<?php foreach ($passive_no_access as $row) : ?>
+								<tr>
+									<td><?php echo esc_html($row['site_url']); ?></td>
+									<td><code><?php echo esc_html($row['ip_address']); ?></code></td>
+									<td><?php echo esc_html(number_format((int) $row['sites'])); ?></td>
+									<td><?php echo esc_html($row['slugs']); ?></td>
+									<td>
+										<?php if ($row['user_id']) : ?>
+											<a href="<?php echo esc_url(admin_url('user-edit.php?user_id=' . (int) $row['user_id'])); ?>">#<?php echo esc_html($row['user_id']); ?></a>
+										<?php else : ?>
+											<?php esc_html_e('Not connected', 'wp-update-server-plugin'); ?>
+										<?php endif; ?>
+									</td>
+									<td><?php echo esc_html($row['last_seen']); ?></td>
+								</tr>
+							<?php endforeach; ?>
+						</tbody>
+					</table>
+				<?php else : ?>
+					<p class="wu-empty"><?php esc_html_e('Nothing to review.', 'wp-update-server-plugin'); ?></p>
+				<?php endif; ?>
+			</div>
+
 			<!-- Recent passive installs -->
 			<div class="wu-section" style="margin-bottom: 24px;">
 				<h2><?php esc_html_e('Recent Passive Installs', 'wp-update-server-plugin'); ?></h2>
@@ -1168,7 +1233,7 @@ class Telemetry_Admin {
 								<th style="width: 12%;"><?php esc_html_e('IP / Domain', 'wp-update-server-plugin'); ?></th>
 								<th style="width: 8%;"><?php esc_html_e('WP Version', 'wp-update-server-plugin'); ?></th>
 								<th style="width: 15%;"><?php esc_html_e('Slug', 'wp-update-server-plugin'); ?></th>
-								<th style="width: 8%;"><?php esc_html_e('Auth', 'wp-update-server-plugin'); ?></th>
+								<th style="width: 8%;"><?php esc_html_e('Access', 'wp-update-server-plugin'); ?></th>
 								<th style="width: 12%;"><?php esc_html_e('First Seen', 'wp-update-server-plugin'); ?></th>
 								<th style="width: 12%;"><?php esc_html_e('Last Seen', 'wp-update-server-plugin'); ?></th>
 								<th style="width: 8%;"><?php esc_html_e('Checks', 'wp-update-server-plugin'); ?></th>
@@ -1186,9 +1251,11 @@ class Telemetry_Admin {
 										<?php endif; ?>
 									</td>
 									<td><?php echo esc_html($row['wp_version'] ?: '—'); ?></td>
-									<td><code><?php echo esc_html($row['slug_requested']); ?></code></td>
+									<td><code><?php echo esc_html(trim($row['slug_requested'] . ' ' . $row['installed_version'])); ?></code></td>
 									<td>
-										<?php if ($row['is_authenticated']) : ?>
+										<?php if (null === $row['user_id']) : ?>
+											—
+										<?php elseif ('0' !== (string) $row['has_access']) : ?>
 											<span class="wu-badge wu-badge--yes"><?php esc_html_e('Yes', 'wp-update-server-plugin'); ?></span>
 										<?php else : ?>
 											<span class="wu-badge wu-badge--no"><?php esc_html_e('No', 'wp-update-server-plugin'); ?></span>

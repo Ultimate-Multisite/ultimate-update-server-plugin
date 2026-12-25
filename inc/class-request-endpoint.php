@@ -34,7 +34,9 @@ class Request_Endpoint {
 			// Downloads are authenticated separately; metadata checks are the
 			// primary signal for passive install detection.
 			if ('get_metadata' === $action && ! empty($slug)) {
-				$is_authenticated = (bool) apply_filters('determine_current_user', null);
+				// A missing, expired or invalid token only means "not connected".
+				// Everyone receives the same update information.
+				$user_id = (int) apply_filters('determine_current_user', null);
 
 				/**
 				 * Fires before the update API response is sent.
@@ -44,8 +46,9 @@ class Request_Endpoint {
 				 *
 				 * @param string $slug             The plugin/addon slug being checked.
 				 * @param bool   $is_authenticated Whether the request carries a valid auth token.
+				 * @param int    $user_id          The connected account, or 0.
 				 */
-				do_action('wu_before_update_api_response', $slug, $is_authenticated);
+				do_action('wu_before_update_api_response', $slug, $user_id > 0, $user_id);
 			}
 
 			$this->updateServer->handleRequest(array_merge(
