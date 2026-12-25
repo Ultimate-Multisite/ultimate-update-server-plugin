@@ -1253,7 +1253,7 @@ class Telemetry_Admin {
 									<td><?php echo esc_html($row['wp_version'] ?: '—'); ?></td>
 									<td><code><?php echo esc_html(trim($row['slug_requested'] . ' ' . $row['installed_version'])); ?></code></td>
 									<td>
-										<?php if (null === $row['user_id']) : ?>
+										<?php if (null === $row['user_id'] || null === $row['has_access']) : ?>
 											—
 										<?php elseif ('0' !== (string) $row['has_access']) : ?>
 											<span class="wu-badge wu-badge--yes"><?php esc_html_e('Yes', 'wp-update-server-plugin'); ?></span>

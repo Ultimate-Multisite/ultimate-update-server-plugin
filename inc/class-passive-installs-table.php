@@ -373,11 +373,12 @@ class Passive_Installs_Table {
 					WHERE a.ip_address = i.ip_address
 					AND a.slug_requested = i.slug_requested
 					AND a.has_access = 1
+					AND a.last_seen >= DATE_SUB(NOW(), INTERVAL %d DAY)
 				)
 				GROUP BY i.ip_address
 				ORDER BY sites DESC, last_seen DESC
 				LIMIT %d",
-				array_merge(array_values($paid_slugs), [$days, $limit])
+				array_merge(array_values($paid_slugs), [$days, $days, $limit])
 			),
 			ARRAY_A
 		);
