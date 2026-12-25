@@ -9,7 +9,9 @@
  *  - IP address of the requesting site
  *  - Site URL and WP version (parsed from WordPress User-Agent)
  *  - Slug being checked
- *  - Whether the request carried a valid OAuth token
+ *  - Whether the request carried a valid OAuth token, and if so which account
+ *    it belongs to and whether that account can download the add-on
+ *  - Installed add-on version and core plugin version
  *  - Timestamp (first_seen / last_seen with check_count increment)
  *
  * Reverse DNS resolution is deferred to a daily cron job to avoid blocking
@@ -42,7 +44,7 @@ class Passive_Install_Tracker {
 	public function __construct() {
 
 		// Hook into the update API request handler.
-		add_action('wu_before_update_api_response', [$this, 'track_update_check'], 10, 2);
+		add_action('wu_before_update_api_response', [$this, 'track_update_check'], 10, 3);
 
 		// Schedule cron jobs.
 		add_action('admin_init', [$this, 'schedule_crons']);
@@ -58,9 +60,10 @@ class Passive_Install_Tracker {
 	 *
 	 * @param string $slug            The plugin/addon slug being checked.
 	 * @param bool   $is_authenticated Whether the request carried a valid OAuth token.
+	 * @param int    $user_id          The connected account, or 0.
 	 * @return void
 	 */
-	public function track_update_check(string $slug, bool $is_authenticated): void {
+	public function track_update_check(string $slug, bool $is_authenticated, int $user_id = 0): void {
 
 		if (empty($slug)) {
 			return;
@@ -71,15 +74,70 @@ class Passive_Install_Tracker {
 
 		[$site_url, $wp_version] = $this->parse_wordpress_user_agent($user_agent);
 
-		// Silently skip on failure — never block the update response.
-		Passive_Installs_Table::upsert(
-			$site_url,
-			$ip_address,
-			$slug,
-			$is_authenticated,
-			$wp_version,
-			$user_agent
-		);
+		// Tracking must never block the update response, whatever goes wrong here.
+		try {
+			// The table is otherwise only migrated when an administrator visits wp-admin.
+			(new Passive_Installs_Table())->maybe_create_table();
+
+			// phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Public endpoint; sanitize_version() sanitizes.
+			$access = [
+				'user_id'           => $user_id,
+				'has_access'        => $user_id ? $this->user_has_access($user_id, $slug) : null,
+				'installed_version' => $this->sanitize_version($_GET['installed_version'] ?? ''),
+				'core_version'      => $this->sanitize_version($_SERVER['HTTP_X_ULTIMATE_MULTISITE_VERSION'] ?? ''),
+			];
+			// phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput
+
+			Passive_Installs_Table::upsert(
+				$site_url,
+				$ip_address,
+				$slug,
+				$is_authenticated,
+				$wp_version,
+				$user_agent,
+				$access
+			);
+		} catch (\Throwable $e) {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			error_log('Ultimate Multisite Passive Installs: ' . $e->getMessage());
+		}
+	}
+
+	/**
+	 * Whether an account can currently download a paid add-on.
+	 *
+	 * @param int    $user_id The account.
+	 * @param string $slug    The add-on slug.
+	 * @return bool|null Null when the slug is not a paid product.
+	 */
+	protected function user_has_access(int $user_id, string $slug): ?bool {
+
+		if ( ! function_exists('wc_get_product_id_by_sku') || ! class_exists(Product_Versions::class)) {
+			return null;
+		}
+
+		$product = wc_get_product(wc_get_product_id_by_sku($slug));
+
+		if ( ! $product || (float) $product->get_price() <= 0) {
+			return null;
+		}
+
+		return null !== Product_Versions::get_reference_permission($user_id, $product->get_id());
+	}
+
+	/**
+	 * Reduce a client-supplied version to safe characters.
+	 *
+	 * @param mixed $version Raw value.
+	 * @return string
+	 */
+	protected function sanitize_version($version): string {
+
+		if ( ! is_string($version)) {
+			return '';
+		}
+
+		return substr((string) preg_replace('/[^0-9A-Za-z.+_-]/', '', $version), 0, 30);
 	}
 
 	/**

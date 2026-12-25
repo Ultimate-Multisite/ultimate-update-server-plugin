@@ -17,18 +17,15 @@ class Update_Server extends \Wpup_UpdateServer {
 	/**
 	 * Use our prefixed query vars.
 	 *
+	 * Always return the generic URL, even for connected accounts. Sites store it
+	 * in their update data, so it must not contain a customer's order key or
+	 * email. Access is checked when the download is requested.
+	 *
 	 * @param \Wpup_Package $package the package.
 	 *
 	 * @return string
 	 */
 	protected function generateDownloadUrl(\Wpup_Package $package) {
-		$user_id = apply_filters('determine_current_user', null);
-		if ($user_id) {
-			$download_url = $this->getDownloadUrlForUser($user_id, $package->slug);
-			if ($download_url) {
-				return $download_url;
-			}
-		}
 		$query = [
 			'update_action' => 'download',
 			'update_slug'   => $package->slug,
