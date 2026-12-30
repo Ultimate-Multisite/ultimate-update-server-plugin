@@ -137,6 +137,15 @@ class Release_Notifier {
 		if ( $confirm ) {
 			update_user_meta( $user_id, self::OPTOUT_META_KEY, '1' );
 
+			// The return value is also false when the user was already opted out.
+			if ( ! $this->is_opted_out( $user_id ) ) {
+				wp_die(
+					esc_html__( 'We could not save your choice. Please go back and try again.', 'wp-update-server-plugin' ),
+					esc_html__( 'Something went wrong', 'wp-update-server-plugin' ),
+					[ 'response' => 500 ]
+				);
+			}
+
 			wp_die(
 				'<h1>' . esc_html__( 'You are unsubscribed', 'wp-update-server-plugin' ) . '</h1><p>'
 					. esc_html__( 'We will not send you any more emails about new product versions.', 'wp-update-server-plugin' ) . '</p>',
