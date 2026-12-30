@@ -46,6 +46,24 @@ class New_Release_Email extends \WC_Email {
 	public $changelog = '';
 
 	/**
+	 * The recipient's user ID, or 0 in previews.
+	 *
+	 * @var int
+	 */
+	public $user_id = 0;
+
+	/**
+	 * Get the recipient's unsubscribe URL.
+	 *
+	 * @return string
+	 */
+	public function get_unsubscribe_url(): string {
+		return $this->user_id
+			? Release_Notifier::get_unsubscribe_url( $this->user_id )
+			: wc_get_account_endpoint_url( 'edit-account' );
+	}
+
+	/**
 	 * Constructor.
 	 */
 	public function __construct() {
@@ -105,6 +123,7 @@ class New_Release_Email extends \WC_Email {
 			return false;
 		}
 
+		$this->user_id   = $user_id;
 		$this->recipient = $user->user_email;
 		$this->product   = $product;
 		$this->version   = $version;
