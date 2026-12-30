@@ -28,6 +28,13 @@ class Release_Notifier {
 	const OPTOUT_META_KEY = '_wu_release_email_optout';
 
 	/**
+	 * WooCommerce API endpoint for the unsubscribe link.
+	 *
+	 * @var string
+	 */
+	const UNSUBSCRIBE_ENDPOINT = 'wu_release_unsubscribe';
+
+	/**
 	 * Action Scheduler hook name.
 	 *
 	 * @var string
@@ -85,6 +92,97 @@ class Release_Notifier {
 		// Add opt-out checkbox to My Account.
 		add_action( 'woocommerce_edit_account_form', [ $this, 'add_optout_checkbox' ] );
 		add_action( 'woocommerce_save_account_details', [ $this, 'save_optout_preference' ] );
+
+		// Unsubscribe link in the emails; works without logging in.
+		add_action( 'woocommerce_api_' . self::UNSUBSCRIBE_ENDPOINT, [ $this, 'handle_unsubscribe' ] );
+	}
+
+	/**
+	 * Get the signed unsubscribe URL for a user.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return string
+	 */
+	public static function get_unsubscribe_url( int $user_id ): string {
+		return add_query_arg(
+			'token',
+			$user_id . '.' . self::sign_unsubscribe( $user_id ),
+			WC()->api_request_url( self::UNSUBSCRIBE_ENDPOINT )
+		);
+	}
+
+	/**
+	 * Show the unsubscribe confirmation, or save the opt-out once confirmed.
+	 *
+	 * Opening the link changes nothing, because mail scanners follow links.
+	 *
+	 * @return void
+	 */
+	public function handle_unsubscribe(): void {
+		// phpcs:disable WordPress.Security.NonceVerification -- The signed token authorizes this request.
+		$token   = isset( $_REQUEST['token'] ) && is_string( $_REQUEST['token'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['token'] ) ) : '';
+		$confirm = isset( $_POST['confirm'] );
+		// phpcs:enable WordPress.Security.NonceVerification
+
+		$user_id = self::verify_unsubscribe_token( $token );
+
+		if ( ! $user_id ) {
+			wp_die(
+				esc_html__( 'This unsubscribe link is not valid. You can change your email preferences in your account details.', 'wp-update-server-plugin' ),
+				esc_html__( 'Invalid link', 'wp-update-server-plugin' ),
+				[ 'response' => 400 ]
+			);
+		}
+
+		if ( $confirm ) {
+			update_user_meta( $user_id, self::OPTOUT_META_KEY, '1' );
+
+			wp_die(
+				'<h1>' . esc_html__( 'You are unsubscribed', 'wp-update-server-plugin' ) . '</h1><p>'
+					. esc_html__( 'We will not send you any more emails about new product versions.', 'wp-update-server-plugin' ) . '</p>',
+				esc_html__( 'You are unsubscribed', 'wp-update-server-plugin' ),
+				[ 'response' => 200 ]
+			);
+		}
+
+		wp_die(
+			'<h1>' . esc_html__( 'Unsubscribe from release emails?', 'wp-update-server-plugin' ) . '</h1><p>'
+				. esc_html__( 'You will no longer get an email when a new version of a product you purchased is released.', 'wp-update-server-plugin' )
+				. '</p><form method="post" action="' . esc_url( self::get_unsubscribe_url( $user_id ) ) . '">'
+				. '<button type="submit" class="button" name="confirm" value="1">' . esc_html__( 'Unsubscribe', 'wp-update-server-plugin' ) . '</button></form>',
+			esc_html__( 'Unsubscribe from release emails?', 'wp-update-server-plugin' ),
+			[ 'response' => 200 ]
+		);
+	}
+
+	/**
+	 * Sign a user ID for the unsubscribe link.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return string
+	 */
+	private static function sign_unsubscribe( int $user_id ): string {
+		return hash_hmac( 'sha256', self::UNSUBSCRIBE_ENDPOINT . '|' . $user_id, wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * Verify an unsubscribe token.
+	 *
+	 * @param string $token Token from the link.
+	 * @return int User ID, or 0 when the token is invalid.
+	 */
+	private static function verify_unsubscribe_token( string $token ): int {
+		if ( ! preg_match( '/\A([1-9]\d{0,18})\.([a-f0-9]{64})\z/', $token, $matches ) ) {
+			return 0;
+		}
+
+		$user_id = (int) $matches[1];
+
+		if ( ! hash_equals( self::sign_unsubscribe( $user_id ), $matches[2] ) || ! get_userdata( $user_id ) ) {
+			return 0;
+		}
+
+		return $user_id;
 	}
 
 	/**
